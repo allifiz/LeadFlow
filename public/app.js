@@ -5,6 +5,7 @@ const $=id=>document.getElementById(id);
 let token='', leads=[], state={}, selected, page=1;
 const pageSize=15;
 let activeCustomerView='queue',queuePeriod='today',refreshSequence=0;
+const selectedLeadIds=new Set();
 const todayJakarta=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const channelLabels={whatsapp:'WhatsApp',email:'Email',phone:'Telepon',manual:'Manual'};
 const api=async(action,body)=>{
@@ -104,6 +105,13 @@ function render(){
  $('queueToday').textContent=todayCount;$('queueOlder').textContent=queue.length-todayCount;$('queueAll').textContent=queue.length;
  for(const b of $('queuePeriods').querySelectorAll('button'))b.setAttribute('aria-pressed',String(b.dataset.period===queuePeriod));
  const visible=selectCustomers(leads,{view:activeCustomerView,period:activeCustomerView==='queue'?queuePeriod:'all',today,date:$('customerDate').value,campaign:$('campaignFilter').value,channel:activeCustomerView==='queue'?'':$('channelFilter').value,status:$('filter').value,draft:$('draftFilter').value,category:$('categoryFilter').value,search:$('search').value.trim(),categoryOf:categoryValue});
+ const eligibleSelection=activeCustomerView==='queue'?visible.filter(x=>x.status==='new'):[];
+ const visibleIds=new Set(eligibleSelection.map(x=>x.id));
+ for(const id of selectedLeadIds)if(!visibleIds.has(id))selectedLeadIds.delete(id);
+ $('bulkActions').hidden=activeCustomerView!=='queue';
+ $('selectionCount').textContent=selectedLeadIds.size+' dipilih';$('deleteSelected').disabled=!selectedLeadIds.size;
+ $('selectAllLeads').checked=eligibleSelection.length>0&&eligibleSelection.every(x=>selectedLeadIds.has(x.id));
+ $('selectAllLeads').indeterminate=selectedLeadIds.size>0&&!$('selectAllLeads').checked;
  const pages=Math.max(1,Math.ceil(visible.length/pageSize));page=Math.min(Math.max(page,1),pages);
  $('rows').replaceChildren();$('empty').hidden=visible.length>0;
  $('resultCount').textContent=visible.length+' customer';
@@ -114,11 +122,11 @@ function render(){
   const event=eventFor(l,activeCustomerView),date=jakartaDay(event.at);
   const group=date+'|'+(activeCustomerView==='queue'?(l.batch_id||''):'');
   if(group!==lastGroup){
-   const row=node('tr',null,'customer-group-row'),cell=node('td');cell.colSpan=6;
+   const row=node('tr',null,'customer-group-row'),cell=node('td');cell.colSpan=7;
    cell.textContent=(date===today?'Hari ini · ':date?'':'')+(date||'Waktu tidak tercatat')+(activeCustomerView==='queue'?(l.batch_id?' · Batch '+l.batch_id.slice(0,8):' · Batch tidak tercatat'):'');
    row.append(cell);$('rows').append(row);lastGroup=group;
   }
-  const tr=node('tr');const name=node('td');const identity=node('div',null,'identity');const avatar=node('span',String(l.name||'?').split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase(),'avatar');avatar.dataset.tone=String(Number(l.id)%4);
+  const tr=node('tr');const selection=node('td');if(activeCustomerView==='queue'){const check=node('input');check.type='checkbox';check.checked=selectedLeadIds.has(l.id);check.setAttribute('aria-label','Pilih '+l.name);check.onchange=()=>{if(check.checked)selectedLeadIds.add(l.id);else selectedLeadIds.delete(l.id);render();};selection.append(check);}const name=node('td');const identity=node('div',null,'identity');const avatar=node('span',String(l.name||'?').split(/\s+/).slice(0,2).map(w=>w[0]||'').join('').toUpperCase(),'avatar');avatar.dataset.tone=String(Number(l.id)%4);
   const meta=node('div',null,'identity-text');meta.append(node('strong',l.name),node('small',[l.category,l.location].filter(Boolean).join(' · ')||'Tanpa kategori'));
   if(l.campaign_name||l.campaign_id)meta.append(node('small',l.campaign_name||l.campaign_id,'customer-campaign'));
   if(/^https?:\/\//i.test(l.source)){const a=node('a','Sumber ↗','source');a.href=l.source;a.target='_blank';a.rel='noopener noreferrer';meta.append(a);}
@@ -131,7 +139,8 @@ function render(){
   const b=node('button','Detail','detail-button');const attested=canOpenWa(l)&&!l.opt_in_at;b.onclick=()=>open(l,attested);if(attested)b.title='Buka setelah persetujuan WhatsApp benar-benar diterima dan nomor terverifikasi';wrap.append(b);
   if(canSendDirect(l)){const send=node('button','Kirim','primary');send.onclick=()=>sendDirect(l,l.draft,send,$('notice'));wrap.append(send);}
   else if(canOpenWa(l)){const send=node('a','Buka WA','button subtle');send.href=waUrl(l,l.draft);send.target='_blank';send.rel='noopener noreferrer';send.title='Buka WhatsApp untuk pengiriman manual setelah izin penerima diperiksa';send.onclick=e=>{if(state.hinaConfigured)openWithTakeover(e,l,l.draft,$('notice'));else $('notice').textContent='WhatsApp dibuka. Gateway Hina belum aktif; auto reply belum dinonaktifkan.';};wrap.append(send);}
-  actions.append(wrap);tr.append(name,contact,st,eventCell,ai,actions);$('rows').append(tr);
+  if(l.email&&l.status==='new'){const mail=node('a','Buka email','button subtle');mail.href=emailUrl(l);mail.title='Buka aplikasi email dengan draf; tandai manual setelah terkirim';wrap.append(mail);}
+  actions.append(wrap);tr.append(selection,name,contact,st,eventCell,ai,actions);$('rows').append(tr);
  }
 }
 function parseImport(text){try{const parsed=JSON.parse(text);return Array.isArray(parsed)?parsed:parsed.leads;}catch{
@@ -139,8 +148,10 @@ function parseImport(text){try{const parsed=JSON.parse(text);return Array.isArra
  return text.split('\n').filter(x=>x.trim().startsWith('|')).map(x=>x.trim().replace(/^\||\|$/g,'').split('|').map(clean)).filter(x=>x.length>=3&&!/calon customer|list calon|^[-:\s]+$/.test(x[0].toLowerCase())).map((x,i)=>({name:x[0],phone:x[1].replace(/\s*\(.+\)$/,''),email:(x[2].match(/[^\s@]+@[^\s@]+\.[a-z]{2,}/i)||[])[0]||'',priority:Math.max(0,100-i)}));
  }}
 $('loginForm').onsubmit=async e=>{e.preventDefault();token=$('token').value;try{await refresh();$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('token').value='';routeCustomer();loadFinder();}catch(e){token='';$('loginError').textContent=e.message;}};
-$('logout').onclick=()=>{refreshSequence++;token='';proposalStudio.reset();leads=[];state={};selected=null;page=1;finderState=null;$('finderCards').replaceChildren();$('finderHistory').replaceChildren();if($('finderEditor').open)$('finderEditor').close();updateCategories();$('rows').replaceChildren();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('loginError').textContent='';};
+$('logout').onclick=()=>{refreshSequence++;token='';selectedLeadIds.clear();proposalStudio.reset();leads=[];state={};selected=null;page=1;finderState=null;$('finderCards').replaceChildren();$('finderHistory').replaceChildren();if($('finderEditor').open)$('finderEditor').close();updateCategories();$('rows').replaceChildren();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('loginError').textContent='';};
 const resetFilters=()=>{page=1;render();};$('search').oninput=resetFilters;$('filter').onchange=resetFilters;$('draftFilter').onchange=resetFilters;$('categoryFilter').onchange=resetFilters;$('prevPage').onclick=()=>{page--;render();};$('nextPage').onclick=()=>{page++;render();};$('clearFilters').onclick=()=>{$('search').value='';$('filter').value='';$('draftFilter').value='';$('categoryFilter').value='';$('campaignFilter').value='';$('channelFilter').value='';$('customerDate').value='';resetFilters();};
+$('selectAllLeads').onchange=e=>{const matches=selectCustomers(leads,{view:'queue',period:queuePeriod,today:todayJakarta(),date:$('customerDate').value,campaign:$('campaignFilter').value,channel:'',status:$('filter').value,draft:$('draftFilter').value,category:$('categoryFilter').value,search:$('search').value.trim(),categoryOf:categoryValue});for(const l of matches){if(e.target.checked)selectedLeadIds.add(l.id);else selectedLeadIds.delete(l.id);}render();};
+$('deleteSelected').onclick=async()=>{const ids=[...selectedLeadIds];if(!ids.length||!confirm('Hapus '+ids.length+' calon customer yang dipilih? Mereka tidak akan muncul lagi atau dicari ulang.'))return;const button=$('deleteSelected');button.disabled=true;try{let count=0;for(let i=0;i<ids.length;i+=200){const result=await api('delete-leads',{ids:ids.slice(i,i+200),confirmed:true});count+=result.deleted;}selectedLeadIds.clear();await refresh();$('notice').textContent=count+' calon customer dihapus dari daftar.';}catch(e){await refresh().catch(()=>{});$('notice').textContent=e.message;}};
 for(const id of ['campaignFilter','channelFilter','customerDate'])$(id).onchange=()=>{if(id==='customerDate'&&$('customerDate').value&&activeCustomerView==='queue')queuePeriod='all';resetFilters();};
 for(const b of $('queuePeriods').querySelectorAll('button'))b.onclick=()=>{queuePeriod=b.dataset.period;$('customerDate').value='';resetFilters();};
 window.addEventListener('hashchange',()=>{if(token)routeCustomer();});
@@ -156,8 +167,10 @@ function open(l,attested=false){selected=l;$('detailName').textContent=l.name;$(
  const date=new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'long',year:'numeric'}).format(new Date());
  $('evidence').value=l.opt_in_evidence||(prefill?date+' (tanggal pencatatan). Operator mengonfirmasi nomor WA telah diverifikasi dan kontak telah memberikan persetujuan menerima penawaran website melalui WhatsApp. Metode/bukti: ':'');
  $('confirmed').checked=existing||prefill;$('detailNotice').textContent=l.draft_engine==='AI'?'Draft AI tersimpan: '+(l.draft_model||''):(draftLabels[l.draft_state]||'Draft awal: template lokal')+(l.draft_error?' · '+l.draft_error:'');$('consent').disabled=l.status!=='new';$('manual').disabled=l.status!=='new';$('generate').textContent='Generate draft';$('generate').disabled=l.status==='blocked';$('copy').disabled=l.status==='blocked';$('sendDirect').hidden=!canSendDirect(l);$('sendDirect').disabled=false;wa();$('details').showModal();$('detailBody').scrollTop=0;showHinaStatus(l,l.status==='new'?'on':'status');}
-function wa(){const available=canOpenWa(selected);$('waLink').hidden=!available;if(available){$('waLink').href=waUrl(selected,$('message').value);$('waLink').title='Buka draft di WhatsApp; belum dikirim';}}
-$('message').oninput=wa;
+function wa(){const available=canOpenWa(selected);$('waLink').hidden=!available;if(available){$('waLink').href=waUrl(selected,$('message').value);$('waLink').title='Buka draft di WhatsApp; belum dikirim';}updateEmailLink();}
+function emailUrl(l){return 'mailto:'+encodeURIComponent(l.email)+'?subject='+encodeURIComponent('Penawaran website untuk '+l.name+' — Sangkara Karya')+'&body='+encodeURIComponent($('details').open&&selected?.id===l.id?$('message').value:l.draft||'');}
+function updateEmailLink(){const available=!!selected?.email&&selected.status==='new';$('emailLink').hidden=!available;if(available)$('emailLink').href=emailUrl(selected);}
+$('message').oninput=()=>{wa();updateEmailLink();};
 $('sendDirect').onclick=()=>sendDirect(selected,$('message').value,$('sendDirect'),$('detailNotice'));
 $('waLink').onclick=e=>{if(state.hinaConfigured){openWithTakeover(e,selected,$('message').value,$('detailNotice'));}else{$('detailNotice').textContent='WhatsApp dibuka. Gateway Hina belum aktif; auto reply belum dinonaktifkan.';}};
 $('takeoverOn').onclick=()=>showHinaStatus(selected,'on');
@@ -298,7 +311,7 @@ function renderFinder(){
  if(!finderState)return;
  const active=finderState.campaigns.filter(x=>x.enabled);
  $('finderCount').textContent=active.length+' aktif';
- $('finderBudget').textContent='Target aktif: '+active.reduce((n,x)=>n+x.daily_limit,0)+' / 40 lead per hari';
+ $('finderBudget').textContent='Target aktif: '+active.reduce((n,x)=>n+x.daily_limit,0)+' lead per hari';
  $('finderBatchSize').value=String(finderState.batch_size??10);$('finderBatchSize').disabled=false;
  $('finderCards').replaceChildren();
  for(const c of finderState.campaigns){

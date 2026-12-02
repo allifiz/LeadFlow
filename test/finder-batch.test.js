@@ -1,7 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {finderDay,blankCampaign,importCampaign,finderConfig,studio,saveBatchSize,saveCampaign} from '../lib/finder.js';
+import {finderDay,blankCampaign,importCampaign,finderConfig,studio,saveBatchSize,saveCampaign,validateCampaign} from '../lib/finder.js';
+test('campaign accepts 40 or more daily leads without a combined target ceiling',async()=>{
+ const {db,c}=setup(20);
+ const first=await saveCampaign(c,{revision:'test-rev',campaign:{...blankCampaign,id:'demo',daily_limit:40}});
+ assert.equal(first.status,200);
+ const next=await first.json();
+ const second=await saveCampaign(c,{revision:next.revision,campaign:{...blankCampaign,daily_limit:60}});
+ assert.equal(second.status,200);
+ assert.equal((await finderConfig(c,true)).campaigns.reduce((n,x)=>n+x.remaining,0),100);
+ assert.throws(()=>validateCampaign({...blankCampaign,daily_limit:1.5}),/bilangan bulat/);
+ assert.throws(()=>validateCampaign({...blankCampaign,daily_limit:Number.MAX_SAFE_INTEGER+1}),/bilangan bulat/);
+ db.close();
+});
 function setup(limit=6){
  const db=new DatabaseSync(':memory:');
  db.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
