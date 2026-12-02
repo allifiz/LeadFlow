@@ -53,6 +53,18 @@ test('legacy V2 import stays compatible and contributes to V3 remaining',async()
  assert.equal((await studio(c)).history[0].added,2);db.close();
 });
 
+test('duplicate-heavy batch can fill its last remaining slot',async()=>{
+ const {db,c,lead,body}=setup(10);
+ const old=Array.from({length:9},(_,i)=>lead(i+1));
+ assert.equal((await (await importCampaign(c,body('previous',old))).json()).added,9);
+ const mixed=body('mixed',[...old,lead(10)]);
+ const r=await importCampaign(c,mixed);
+ assert.equal(r.status,200);
+ assert.deepEqual(await r.json(),{batch_id:mixed.batch_id,found:10,added:1,duplicates:9,invalid:0,replayed:false});
+ assert.equal((await finderConfig(c,true)).campaigns.length,0);
+ db.close();
+});
+
 test('dynamic size, old GAS handshake, 10-lead import and revision guard',async()=>{
  const {db,c,lead,body}=setup(20);
  assert.equal((await finderConfig(c,true)).batch_size,5);
