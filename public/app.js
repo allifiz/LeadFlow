@@ -8,6 +8,23 @@ let activeCustomerView='queue',queuePeriod='today',refreshSequence=0;
 const selectedLeadIds=new Set();
 const todayJakarta=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 const channelLabels={whatsapp:'WhatsApp',email:'Email',phone:'Telepon',manual:'Manual'};
+async function loadHinaMutes(){
+ const {mutes}=await api('hina-mutes');
+ const list=$('hinaMuteList');
+ list.replaceChildren();
+ if(!mutes.length){list.append(node('small','Belum ada nomor yang dibisukan.'));return;}
+ for(const entry of mutes){
+  const row=node('div',null,'hina-mute-row'),phone=node('span',entry.phone);
+  const restore=node('button','Aktifkan balasan','small-button');restore.type='button';
+  restore.onclick=async()=>{
+   if(!confirm('Aktifkan kembali balasan Hina untuk '+entry.phone+'?'))return;
+   restore.disabled=true;
+   try{const result=await api('hina-mute',{phone:entry.phone,enabled:false});$('hinaMuteNotice').textContent=!result.applied?'Tersimpan; Hina akan mengikuti perubahan saat tersambung.':result.effectiveMuted?'Nomor dikeluarkan dari daftar ini; Human Takeover masih aktif untuk kontak tersebut.':'Balasan Hina aktif kembali.';await loadHinaMutes();}
+   catch(e){$('hinaMuteNotice').textContent=e.message;restore.disabled=false;}
+  };
+  row.append(phone,restore);list.append(row);
+ }
+}
 const api=async(action,body)=>{
  const r=await fetch('/api/leadflow?action='+action,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
  const result=await r.json();if(!r.ok)throw Error(result.error||'Request gagal');return result;
@@ -147,7 +164,7 @@ function parseImport(text){try{const parsed=JSON.parse(text);return Array.isArra
  const clean=s=>s.replace(/\*\*/g,'').replace(/^\d+\.\s*/,'').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1').trim();
  return text.split('\n').filter(x=>x.trim().startsWith('|')).map(x=>x.trim().replace(/^\||\|$/g,'').split('|').map(clean)).filter(x=>x.length>=3&&!/calon customer|list calon|^[-:\s]+$/.test(x[0].toLowerCase())).map((x,i)=>({name:x[0],phone:x[1].replace(/\s*\(.+\)$/,''),email:(x[2].match(/[^\s@]+@[^\s@]+\.[a-z]{2,}/i)||[])[0]||'',priority:Math.max(0,100-i)}));
  }}
-$('loginForm').onsubmit=async e=>{e.preventDefault();token=$('token').value;try{await refresh();$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('token').value='';routeCustomer();loadFinder();}catch(e){token='';$('loginError').textContent=e.message;}};
+$('loginForm').onsubmit=async e=>{e.preventDefault();token=$('token').value;try{await refresh();$('login').hidden=true;$('workspace').hidden=false;$('logout').hidden=false;$('token').value='';routeCustomer();loadFinder();loadHinaMutes().catch(e=>$('hinaMuteNotice').textContent=e.message);}catch(e){token='';$('loginError').textContent=e.message;}};
 $('logout').onclick=()=>{refreshSequence++;token='';selectedLeadIds.clear();proposalStudio.reset();leads=[];state={};selected=null;page=1;finderState=null;$('finderCards').replaceChildren();$('finderHistory').replaceChildren();if($('finderEditor').open)$('finderEditor').close();updateCategories();$('rows').replaceChildren();$('workspace').hidden=true;$('login').hidden=false;$('logout').hidden=true;$('loginError').textContent='';};
 const resetFilters=()=>{page=1;render();};$('search').oninput=resetFilters;$('filter').onchange=resetFilters;$('draftFilter').onchange=resetFilters;$('categoryFilter').onchange=resetFilters;$('prevPage').onclick=()=>{page--;render();};$('nextPage').onclick=()=>{page++;render();};$('clearFilters').onclick=()=>{$('search').value='';$('filter').value='';$('draftFilter').value='';$('categoryFilter').value='';$('campaignFilter').value='';$('channelFilter').value='';$('customerDate').value='';resetFilters();};
 $('selectAllLeads').onchange=e=>{const matches=selectCustomers(leads,{view:'queue',period:queuePeriod,today:todayJakarta(),date:$('customerDate').value,campaign:$('campaignFilter').value,channel:'',status:$('filter').value,draft:$('draftFilter').value,category:$('categoryFilter').value,search:$('search').value.trim(),categoryOf:categoryValue});for(const l of matches){if(e.target.checked)selectedLeadIds.add(l.id);else selectedLeadIds.delete(l.id);}render();};
@@ -158,6 +175,13 @@ window.addEventListener('hashchange',()=>{if(token)routeCustomer();});
 $('customerReload').onclick=()=>refresh().catch(e=>$('notice').textContent=e.message);
 let autoRefreshing=false;
 setInterval(async()=>{if(!token||document.hidden||$('details').open||$('finderEditor').open||autoRefreshing)return;autoRefreshing=true;try{await refresh();await loadFinder();}catch{}finally{autoRefreshing=false;}},60000);
+$('hinaMuteForm').onsubmit=async e=>{
+ e.preventDefault();const button=e.currentTarget.querySelector('button'),phone=$('hinaMutePhone').value;
+ button.disabled=true;$('hinaMuteNotice').textContent='Menyimpan nomor...';
+ try{const result=await api('hina-mute',{phone,enabled:true});$('hinaMutePhone').value='';$('hinaMuteNotice').textContent=result.applied?'Hina tidak akan membalas '+result.phone+'.':'Nomor tersimpan. Hina akan membisukannya saat gateway kembali tersambung.';await loadHinaMutes();}
+ catch(error){$('hinaMuteNotice').textContent=error.message;}
+ finally{button.disabled=false;}
+};
 $('reload').onclick=()=>{refresh().catch(e=>$('notice').textContent=e.message);loadFinder();};
 $('draftRun').onclick=async()=>{const b=$('draftRun');b.disabled=true;b.textContent='Memproses...';try{const r=await api('draft-worker',{});await refresh();$('notice').textContent='Draft worker: '+r.state;}catch(e){$('notice').textContent=e.message;}finally{b.disabled=!state.aiConfigured;b.textContent='Proses satu draft';}};
 $('pause').onclick=async()=>{if(state.paused&&!confirm('Aktifkan pengiriman pertama otomatis hanya ke kontak dengan opt-in?'))return;try{await api('pause',{paused:!state.paused});await refresh();}catch(e){$('notice').textContent=e.message;}};

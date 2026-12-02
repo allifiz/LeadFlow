@@ -4,6 +4,7 @@ import {timingSafeEqual} from 'node:crypto';
 import {ready} from '../lib/db.js';
 import {manualChannel} from '../lib/lead-metadata.js';
 import {deleteNewLeads} from '../lib/lead-delete.js';
+import {normalizeMutePhone,listMutedPhones,listMuteRows,saveHinaMute} from '../lib/hina-mutes.js';
 import {runDraftQueue,withDraftLock,aiConfigured} from '../lib/draft-queue.js';
 import {normalizeLead,mobileNumber,draft,eligible,templatePayload,composeAiDraft,brandedSavedDraft} from '../lib/core.js';
 const env=process.env;
@@ -28,6 +29,19 @@ async function hinaTakeover(phone,action){
  const result=await r.json();
  if(typeof result.takeover!=='boolean'||typeof result.connected!=='boolean')throw Error('Unexpected gateway response');
  return result;
+}
+async function pushHinaMute(phone,action){
+ if(!hinaConfigured())return null;
+ const base=new URL(env.HINA_GATEWAY_URL);
+ if(base.protocol!=='https:'||base.username||base.password||base.search||base.hash)throw Error('Invalid gateway URL');
+ const r=await fetch(base.href.replace(/\/$/,'')+'/leadflow/mute',{
+  method:'POST',headers:{Authorization:'Bearer '+env.HINA_GATEWAY_TOKEN,'Content-Type':'application/json'},
+  body:JSON.stringify({phone,action}),signal:AbortSignal.timeout(5000),redirect:'error'
+ });
+ if(!r.ok)throw Error('Gateway HTTP '+r.status);
+ const result=await r.json();
+ if(typeof result.muted!=='boolean')throw Error('Unexpected gateway response');
+ return result.muted;
 }
 async function sendWithHina(c,lead,body){
  if(!hinaConfigured()) return json({error:'Gateway Hina belum dikonfigurasi'},503);
@@ -164,10 +178,13 @@ export default {
    if(request.method!=='GET'||!cron) return json({error:'Unauthorized'},401);
    try{return json(await runCron(await ready()));}catch(e){console.error('cron',e?.name);return json({error:'Cron gagal; cek konfigurasi dan log'},500);}
   }
-  if(!admin&&!(proposalBridgeActions.includes(action)&&proposalBridge)&&!(['import','draft-worker','finder-config','finder-import'].includes(action)&&importer)) return json({error:'Unauthorized atau ADMIN_TOKEN belum diatur (minimal 24 karakter)'},401);
+  const muteFeed=action==='hina-mutes-feed'&&request.method==='GET'&&valid(auth,env.HINA_GATEWAY_TOKEN);
+  if(!admin&&!muteFeed&&!(proposalBridgeActions.includes(action)&&proposalBridge)&&!(['import','draft-worker','finder-config','finder-import'].includes(action)&&importer)) return json({error:'Unauthorized atau ADMIN_TOKEN belum diatur (minimal 24 karakter)'},401);
   try{
    if(action==='finder-regions'&&request.method==='GET')return finderRegions(url);
    const c=await ready();
+   if(action==='hina-mutes-feed'&&request.method==='GET')return json({phones:await listMutedPhones(c)});
+   if(action==='hina-mutes'&&request.method==='GET'&&admin)return json({mutes:await listMuteRows(c)});
    if(proposalActions.includes(action)&&request.method==='GET')return proposalRoute(c,action,'GET',{id:url.searchParams.get('id')});
    if(action==='finder-config'&&request.method==='GET')return json(await finderConfig(c,url.searchParams.get('mode')==='batch',Number(url.searchParams.get('max_batch'))));
    if(action==='finder-studio'&&request.method==='GET')return json(await studio(c));
@@ -185,6 +202,15 @@ export default {
    if(raw.length>250000) return json({error:'Payload terlalu besar'},413);
    let body;try{body=JSON.parse(raw);}catch{return json({error:'JSON tidak valid'},400);}
    if(proposalActions.includes(action))return proposalRoute(c,action,'POST',body);
+   if(action==='hina-mute'){
+    if(!admin)return json({error:'Unauthorized'},401);
+    const phone=normalizeMutePhone(body.phone);
+    if(!phone||typeof body.enabled!=='boolean')return json({error:'Nomor WhatsApp atau status tidak valid'},400);
+    await saveHinaMute(c,phone,body.enabled);
+    let effectiveMuted=null;
+    try{effectiveMuted=await pushHinaMute(phone,body.enabled?'on':'off');}catch(e){console.warn('Hina mute queued for sync',e?.name);}
+    return json({phone,muted:body.enabled,saved:true,applied:effectiveMuted!==null,effectiveMuted});
+   }
    if(action==='finder-save')return saveCampaign(c,body);
     if(action==='finder-batch-size')return saveBatchSize(c,body);
    if(action==='finder-import')return importCampaign(c,body);
