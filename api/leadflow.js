@@ -3,6 +3,7 @@ import {finderConfig,studio,saveCampaign,saveBatchSize,importCampaign} from '../
 import {timingSafeEqual} from 'node:crypto';
 import {ready} from '../lib/db.js';
 import {manualChannel} from '../lib/lead-metadata.js';
+import {deleteNewLeads} from '../lib/lead-delete.js';
 import {runDraftQueue,withDraftLock,aiConfigured} from '../lib/draft-queue.js';
 import {normalizeLead,mobileNumber,draft,eligible,templatePayload,composeAiDraft,brandedSavedDraft} from '../lib/core.js';
 const env=process.env;
@@ -72,7 +73,7 @@ async function runCron(c){
  const today=day(), limit=Math.min(10,Math.max(1,Number.parseInt(env.WA_DAILY_LIMIT??'5',10)||5));
  const templates=env.WA_TEMPLATE_NAMES.split(',').map(x=>x.trim()).filter(x=>/^[a-z0-9_]+$/.test(x));
  const template=templates[[...today].reduce((a,b)=>a+b.charCodeAt(0),0)%templates.length];
- const leads=(await query(c,"SELECT * FROM leads WHERE status='new' AND wa_verified=1 AND opt_in_at IS NOT NULL AND opt_in_evidence IS NOT NULL AND blocked_at IS NULL ORDER BY priority DESC,id LIMIT 50")).rows;
+ const leads=(await query(c,"SELECT * FROM leads WHERE status='new' AND deleted_at IS NULL AND wa_verified=1 AND opt_in_at IS NOT NULL AND opt_in_evidence IS NOT NULL AND blocked_at IS NULL ORDER BY priority DESC,id LIMIT 50")).rows;
  let submitted=0,unknown=0;
  for(const lead of leads){
   if(!eligible(lead)) continue;
@@ -173,7 +174,7 @@ export default {
    if(action==='list'&&request.method==='GET'){
     const paged=url.searchParams.has('cursor'),cursor=Number(url.searchParams.get('cursor')||0);
     if(paged&&(!Number.isSafeInteger(cursor)||cursor<0))return json({error:'Cursor tidak valid'},400);
-    const rows=(await query(c,"SELECT l.*,a.created_at AS attempt_at,a.state AS attempt_state,d.message AS saved_draft,d.model AS draft_model,d.updated_at AS draft_updated_at,j.state AS job_state,j.attempts AS draft_attempts,j.last_error AS draft_error,j.updated_at AS job_updated_at FROM leads l LEFT JOIN attempts a ON a.lead_id=l.id LEFT JOIN lead_drafts d ON d.lead_id=l.id LEFT JOIN draft_jobs j ON j.lead_id=l.id "+(paged?"WHERE l.id>? ORDER BY l.id LIMIT 251":"ORDER BY l.priority DESC,l.id DESC LIMIT 1000"),paged?[cursor]:[])).rows;
+    const rows=(await query(c,"SELECT l.*,a.created_at AS attempt_at,a.state AS attempt_state,d.message AS saved_draft,d.model AS draft_model,d.updated_at AS draft_updated_at,j.state AS job_state,j.attempts AS draft_attempts,j.last_error AS draft_error,j.updated_at AS job_updated_at FROM leads l LEFT JOIN attempts a ON a.lead_id=l.id LEFT JOIN lead_drafts d ON d.lead_id=l.id LEFT JOIN draft_jobs j ON j.lead_id=l.id "+(paged?"WHERE l.deleted_at IS NULL AND l.id>? ORDER BY l.id LIMIT 251":"WHERE l.deleted_at IS NULL ORDER BY l.priority DESC,l.id DESC LIMIT 1000"),paged?[cursor]:[])).rows;
     const next_cursor=paged&&rows.length>250?Number(rows[249].id):null;
     if(next_cursor!==null)rows.pop();
     const paused=(await query(c,"SELECT value FROM settings WHERE key='paused'")).rows[0]?.value!=='0';
@@ -199,9 +200,14 @@ export default {
     return json({added,duplicates,errors});
    }
    if(action==='pause'){await query(c,"UPDATE settings SET value=? WHERE key='paused'",[body.paused===false?'0':'1']);return json({ok:true});}
+   if(action==='delete-leads'){
+    const ids=body.ids;
+    if(body.confirmed!==true||!Array.isArray(ids)||!ids.length||ids.length>200||ids.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(ids).size!==ids.length)return json({error:'Pilih 1–200 lead unik dan konfirmasi penghapusan'},400);
+    return json({deleted:await deleteNewLeads(c,ids)});
+   }
    const id=Number(body.id);
    if(!Number.isSafeInteger(id)||id<1) return json({error:'ID tidak valid'},400);
-   const lead=(await query(c,"SELECT * FROM leads WHERE id=?",[id])).rows[0];
+   const lead=(await query(c,"SELECT * FROM leads WHERE id=? AND deleted_at IS NULL",[id])).rows[0];
    if(!lead) return json({error:'Lead tidak ditemukan'},404);
    if(action==='send-hina')return sendWithHina(c,lead,body);
    if(action==='takeover'){

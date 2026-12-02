@@ -21,7 +21,6 @@ function syncLeadFlow() {
     if (!token || token.length < 24) throw new Error('Missing import token');
     const OWNER = (props.getProperty('LEADFLOW_OWNER_EMAIL') || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(OWNER)) throw new Error('Missing owner email');
-    try { publishFinderConfig_(props, token, OWNER); } catch(e) { console.warn('Finder config sync failed: '+String(e.message||e).slice(0,100)); }
     const cutoff = Date.now() - 30 * 86400000;
     for (const [key,value] of Object.entries(props.getProperties())) {
       if (key.startsWith('done_') && Number(value) < cutoff) props.deleteProperty(key);
@@ -57,21 +56,47 @@ function syncLeadFlow() {
             method:'post',contentType:'application/json',headers:headersOut,
             payload:JSON.stringify(finder?{version,campaign_id:payload.campaign_id,revision:payload.revision,date:payload.date,...(version===3?{batch_id:payload.batch_id}:{}),leads}:{leads}),muteHttpExceptions:true,followRedirects:false
           });
-          if (finder && response.getResponseCode()===409) { props.setProperty(key,String(Date.now())); console.warn('Finder V'+version+' batch rejected (409), campaign='+payload.campaign_id+' batch='+(payload.batch_id||'legacy')+' — refresh config; not imported.'); continue; }
+          if (finder && response.getResponseCode()===409) {
+            props.setProperty(key,String(Date.now()));
+            console.warn('Finder V'+version+' batch rejected (409), campaign='+payload.campaign_id+' batch='+(payload.batch_id||'legacy')+' — refresh config; not imported.');
+            sendFinderReceipt_(OWNER, item.id, payload, {status:'rejected',http_code:409});
+            continue;
+          }
           if (response.getResponseCode()!==200) throw new Error('LeadFlow HTTP '+response.getResponseCode());
           const r=JSON.parse(response.getContentText());
-          if (finder && r.replayed===true) { props.setProperty(key,String(Date.now())); console.log('Finder: batch already imported'); continue; }
+          if (finder && r.replayed===true) {
+            props.setProperty(key,String(Date.now()));
+            console.log('Finder: batch already imported');
+            sendFinderReceipt_(OWNER, item.id, payload, {...r,status:'replayed'});
+            continue;
+          }
           if (!Number.isInteger(r.added)||!Number.isInteger(r.duplicates)||(finder?!Number.isInteger(r.invalid)||r.added+r.duplicates+r.invalid!==leads.length:!Array.isArray(r.errors)||r.added+r.duplicates+r.errors.length!==leads.length)) throw new Error('Unexpected response');
           props.setProperty(key,String(Date.now()));
           console.log('Batch imported: added='+r.added+' duplicates='+r.duplicates+' invalid='+(finder?r.invalid:r.errors.length)+(finder?' campaign='+payload.campaign_id:''));
+          if (finder) sendFinderReceipt_(OWNER, item.id, payload, {...r,status:'imported'});
           if(!finder&&r.errors.length) console.warn('Invalid rows: '+r.errors.map(x=>x.index).join(','));
         } catch(e) { console.warn('Batch not confirmed: '+String(e.message||e).slice(0,120)); }
       }
       pageToken=result.nextPageToken;
     } while(pageToken && ++pages<3);
+    // Publish after imports so the next Finder run sees today's updated remaining quota.
+    try { publishFinderConfig_(props, token, OWNER); } catch(e) { console.warn('Finder config sync failed: '+String(e.message||e).slice(0,100)); }
     // Generate drafts only. No dispatch or consent changes.
     processDraftQueue_(props, token);
   } finally {lock.releaseLock();}
+}
+
+function sendFinderReceipt_(owner, sourceMessageId, payload, result) {
+  // The receipt contains no customer details or credentials. A failed receipt must not retry an already imported batch.
+  try {
+    GmailApp.sendEmail(owner, 'LEADFLOW_IMPORT_RESULT_V1 '+payload.date, JSON.stringify({
+      version:1,source_message_id:sourceMessageId,batch_id:payload.batch_id||null,
+      campaign_id:payload.campaign_id,date:payload.date,status:result.status,
+      found:result.found??payload.leads.length,added:result.added??0,
+      duplicates:result.duplicates??0,invalid:result.invalid??0,
+      ...(result.http_code?{http_code:result.http_code}:{}),processed_at:new Date().toISOString()
+    }));
+  } catch(e) { console.warn('Finder receipt not sent: '+String(e.message||e).slice(0,100)); }
 }
 
 function processDraftQueue_(props,token) {

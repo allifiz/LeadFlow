@@ -20,7 +20,7 @@ test('metadata migration is additive, repeatable, and does not invent legacy tim
  const db=new DatabaseSync(':memory:');db.exec("CREATE TABLE leads(id INTEGER PRIMARY KEY,status TEXT,created_at TEXT); INSERT INTO leads VALUES(1,'manual','2026-11-18 04:00:00')");
  const c={execute:async({sql,args=[]})=>/^(PRAGMA|SELECT)/i.test(sql)?{rows:db.prepare(sql).all(...args)}:{rows:[],rowsAffected:Number(db.prepare(sql).run(...args).changes)},batch:async ops=>ops.map(x=>db.exec(x.sql))};
  await ensureLeadMetadata(c);await ensureLeadMetadata(c);
- const old=db.prepare('SELECT * FROM leads').get();assert.equal(old.status,'manual');assert.equal(old.contacted_at,null);assert.equal(old.campaign_id,null);
+ const old=db.prepare('SELECT * FROM leads').get();assert.equal(old.status,'manual');assert.equal(old.contacted_at,null);assert.equal(old.campaign_id,null);assert.equal(old.deleted_at,null);
  db.exec("UPDATE leads SET status='blocked' WHERE id=1");assert.ok(db.prepare('SELECT updated_at FROM leads').get().updated_at);
  assert.equal(manualChannel('email'),'email');assert.equal(manualChannel('bad'),'manual');db.close();
 });

@@ -17,7 +17,7 @@ function fixture() {
     GmailApp:{sendEmail:(...args)=>{if(fail)throw Error('send failed');sent.push(args);}},
   });
   vm.runInContext(source,context);
-  return {config,store,sent,publish:()=>context.publishFinderConfig_(props,'test-token','owner@example.test'),fail:v=>{fail=v;}};
+  return {config,store,sent,publish:()=>context.publishFinderConfig_(props,'test-token','owner@example.test'),receipt:(sourceId,payload,result)=>context.sendFinderReceipt_('owner@example.test',sourceId,payload,result),fail:v=>{fail=v;}};
 }
 test('initial config sent, unchanged config skipped even after 24h',()=>{
   const f=fixture();f.publish();f.store.set('finder_config_sent_at',String(Date.now()-86400000));f.publish();assert.equal(f.sent.length,1);
@@ -36,4 +36,14 @@ test('revision and batch size changes trigger publish',()=>{
 });
 test('send failure leaves previous hash intact for retry',()=>{
   const f=fixture();f.publish();const previous=f.store.get('finder_config_hash');f.config.revision='r2';f.fail(true);assert.throws(f.publish,/send failed/);assert.equal(f.store.get('finder_config_hash'),previous);f.fail(false);f.publish();assert.equal(f.sent.length,2);
+});
+test('import receipt records the batch result without customer contacts',()=>{
+  const f=fixture();
+  f.receipt('gmail-123',{date:'2026-12-02',campaign_id:'bandung',batch_id:'batch-123',leads:[{name:'Private Name',phone:'628123456789'}]},{status:'imported',found:1,added:1,duplicates:0,invalid:0});
+  assert.equal(f.sent[0][1],'LEADFLOW_IMPORT_RESULT_V1 2026-12-02');
+  const receipt=JSON.parse(f.sent[0][2]);
+  assert.equal(receipt.source_message_id,'gmail-123');
+  assert.equal(receipt.added,1);
+  assert.equal(JSON.stringify(receipt).includes('Private Name'),false);
+  assert.equal(JSON.stringify(receipt).includes('628123456789'),false);
 });

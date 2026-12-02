@@ -1,13 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {finderDay,blankCampaign,importCampaign,finderConfig,studio,saveBatchSize,saveCampaign} from '../lib/finder.js';
+import {finderDay,blankCampaign,importCampaign,finderConfig,studio,saveBatchSize,saveCampaign,validateCampaign} from '../lib/finder.js';
+test('campaign accepts 40 or more daily leads without a combined target ceiling',async()=>{
+ const {db,c}=setup(20);
+ const first=await saveCampaign(c,{revision:'test-rev',campaign:{...blankCampaign,id:'demo',daily_limit:40}});
+ assert.equal(first.status,200);
+ const next=await first.json();
+ const second=await saveCampaign(c,{revision:next.revision,campaign:{...blankCampaign,daily_limit:60}});
+ assert.equal(second.status,200);
+ assert.equal((await finderConfig(c,true)).campaigns.reduce((n,x)=>n+x.remaining,0),100);
+ assert.throws(()=>validateCampaign({...blankCampaign,daily_limit:1.5}),/bilangan bulat/);
+ assert.throws(()=>validateCampaign({...blankCampaign,daily_limit:Number.MAX_SAFE_INTEGER+1}),/bilangan bulat/);
+ db.close();
+});
 function setup(limit=6){
  const db=new DatabaseSync(':memory:');
  db.exec(`CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
  CREATE TABLE finder_runs(campaign_id TEXT,campaign_name TEXT,day TEXT,revision TEXT,target INTEGER,found INTEGER,added INTEGER DEFAULT 0,duplicates INTEGER DEFAULT 0,invalid INTEGER DEFAULT 0,nonce TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(campaign_id,day));
  CREATE TABLE finder_batches(batch_id TEXT PRIMARY KEY,campaign_id TEXT,day TEXT,revision TEXT,payload_hash TEXT,found INTEGER,added INTEGER DEFAULT 0,invalid INTEGER DEFAULT 0,duplicates INTEGER DEFAULT 0,nonce TEXT UNIQUE,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
- CREATE TABLE leads(name TEXT,name_key TEXT UNIQUE,phone TEXT UNIQUE,email TEXT UNIQUE,category TEXT,location TEXT,source TEXT,priority INTEGER,campaign_id TEXT,campaign_name TEXT,batch_id TEXT);`);
+ CREATE TABLE leads(id INTEGER PRIMARY KEY,name TEXT,name_key TEXT UNIQUE,phone TEXT UNIQUE,email TEXT UNIQUE,category TEXT,location TEXT,source TEXT,priority INTEGER,campaign_id TEXT,campaign_name TEXT,batch_id TEXT);`);
  const config={revision:'test-rev',campaigns:[{...blankCampaign,id:'demo',daily_limit:limit}]};
  db.prepare("INSERT INTO settings VALUES ('finder_config',?)").run(JSON.stringify(config));
  const execute=({sql,args=[]})=>{const stmt=db.prepare(sql);return /^SELECT/i.test(sql)?{rows:stmt.all(...args)}:{rows:[],rowsAffected:Number(stmt.run(...args).changes)}};
@@ -39,6 +51,26 @@ test('legacy V2 import stays compatible and contributes to V3 remaining',async()
  assert.equal((await finderConfig(c,true)).campaigns[0].remaining,5);
  assert.equal((await importCampaign(c,body('new',[lead(2)]))).status,200);
  assert.equal((await studio(c)).history[0].added,2);db.close();
+});
+
+test('duplicate-heavy batch can fill its last remaining slot',async()=>{
+ const {db,c,lead,body}=setup(10);
+ const old=Array.from({length:9},(_,i)=>lead(i+1));
+ assert.equal((await (await importCampaign(c,body('previous',old))).json()).added,9);
+ const mixed=body('mixed',[...old,lead(10)]);
+ const r=await importCampaign(c,mixed);
+ assert.equal(r.status,200);
+ assert.deepEqual(await r.json(),{batch_id:mixed.batch_id,found:10,added:1,duplicates:9,invalid:0,replayed:false});
+ assert.equal((await finderConfig(c,true)).campaigns.length,0);
+ db.close();
+});
+test('Finder config publishes known business names before the next search',async()=>{
+ const {db,c,lead,body}=setup();
+ await importCampaign(c,body('known',[lead(1),lead(2)]));
+ const config=await finderConfig(c,true,10);
+ assert.deepEqual(config.known_name_keys,['business 2','business 1']);
+ assert.equal(config.known_names_truncated,false);
+ db.close();
 });
 
 test('dynamic size, old GAS handshake, 10-lead import and revision guard',async()=>{
