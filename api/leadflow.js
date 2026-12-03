@@ -243,9 +243,10 @@ export default {
     catch(e){console.warn('Hina gateway',e?.name);return json({error:'Gateway Hina tidak merespons. Status takeover belum terkonfirmasi.'},502);}
    }
    if(action==='consent'){
-    const evidence=String(body.evidence??'').trim().slice(0,2000);
-    if(body.confirmed!==true||evidence.length<15||!mobileNumber(lead.phone)) return json({error:'Perlu bukti persetujuan WhatsApp yang spesifik dan nomor seluler'},400);
-    const r=await query(c,"UPDATE leads SET opt_in_at=CURRENT_TIMESTAMP,opt_in_evidence=?,wa_verified=1,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='new' AND blocked_at IS NULL",[evidence,id]);
+    if(typeof body.persetujuan_wa!=='boolean'||(body.persetujuan_wa&&!mobileNumber(lead.phone))) return json({error:'persetujuan_wa harus true/false dan nomor harus seluler'},400);
+    const approved=body.persetujuan_wa?1:0;
+    const evidence=approved?'Ditandai operator lewat tombol persetujuan WhatsApp':null;
+    const r=await query(c,"UPDATE leads SET opt_in_at=CASE WHEN ?=1 THEN CURRENT_TIMESTAMP ELSE NULL END,opt_in_evidence=?,wa_verified=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND status='new' AND blocked_at IS NULL",[approved,evidence,approved,id]);
     return r.rowsAffected?json({ok:true}):json({error:'Lead sudah ditangani/diblokir'},409);
    }
    if(action==='block'){await query(c,"UPDATE leads SET blocked_at=CURRENT_TIMESTAMP,status='blocked',opt_in_at=NULL,opt_in_evidence=NULL,updated_at=CURRENT_TIMESTAMP WHERE id=?",[id]);return json({ok:true});}

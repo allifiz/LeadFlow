@@ -4,6 +4,7 @@ import {customerView,jakartaDay,jakartaTime,eventFor,selectCustomers} from './cu
 const $=id=>document.getElementById(id);
 let token='', leads=[], state={}, selected, page=1;
 const pageSize=15;
+let draftingAll=false;
 let activeCustomerView='queue',queuePeriod='today',refreshSequence=0;
 const selectedLeadIds=new Set();
 const todayJakarta=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Jakarta',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
@@ -42,7 +43,7 @@ function updateCategories(){
  select.replaceChildren(all,...entries.map(([key,item])=>{const option=node('option',item.label+' ('+item.count+')');option.value=key;return option;}));
  select.value=counts.has(previous)?previous:'';
 }
-async function refresh(){const seq=++refreshSequence,auth=token;let next=await api('list&cursor=0'),all=[...next.leads];let cursor=next.next_cursor;while(cursor!==null&&cursor!==undefined){if(seq!==refreshSequence||auth!==token)return;const chunk=await api('list&cursor='+cursor);all.push(...chunk.leads);if(chunk.next_cursor!==null&&chunk.next_cursor<=cursor)throw Error('Pagination tidak valid');cursor=chunk.next_cursor;}if(seq!==refreshSequence||auth!==token)return;state={...next,leads:all};leads=all;updateCategories();updateCampaignFilters();$('total').textContent=leads.length;$('fresh').textContent=leads.filter(x=>x.status==='new').length;$('sent').textContent=leads.filter(x=>x.status==='submitted').length;$('unknown').textContent=leads.filter(x=>['unknown','sending'].includes(x.status)).length;$('automationState').textContent=state.hinaConfigured?'Gateway Hina dikonfigurasi · cek status di detail kontak':'Gateway Hina belum dikonfigurasi';$('pause').textContent=state.paused?'Aktifkan antrean':'Jeda antrean';$('pause').disabled=!state.configured&&state.paused;const counts={ready:0,pending:0,generating:0,failed:0};for(const l of leads){if(Object.hasOwn(counts,l.draft_state))counts[l.draft_state]++;}$('draftQueueSummary').textContent=!state.aiConfigured?'AI belum dikonfigurasi':Object.entries(counts).map(([k,v])=>draftLabels[k]+': '+v).join(' · ');$('draftRun').disabled=!state.aiConfigured;render();}
+async function refresh(){const seq=++refreshSequence,auth=token;let next=await api('list&cursor=0'),all=[...next.leads];let cursor=next.next_cursor;while(cursor!==null&&cursor!==undefined){if(seq!==refreshSequence||auth!==token)return;const chunk=await api('list&cursor='+cursor);all.push(...chunk.leads);if(chunk.next_cursor!==null&&chunk.next_cursor<=cursor)throw Error('Pagination tidak valid');cursor=chunk.next_cursor;}if(seq!==refreshSequence||auth!==token)return;state={...next,leads:all};leads=all;updateCategories();updateCampaignFilters();$('total').textContent=leads.length;$('fresh').textContent=leads.filter(x=>x.status==='new').length;$('sent').textContent=leads.filter(x=>x.status==='submitted').length;$('unknown').textContent=leads.filter(x=>['unknown','sending'].includes(x.status)).length;$('automationState').textContent=state.hinaConfigured?'Gateway Hina dikonfigurasi · cek status di detail kontak':'Gateway Hina belum dikonfigurasi';$('pause').textContent=state.paused?'Aktifkan antrean':'Jeda antrean';$('pause').disabled=!state.configured&&state.paused;const counts={ready:0,pending:0,generating:0,failed:0};for(const l of leads){if(Object.hasOwn(counts,l.draft_state))counts[l.draft_state]++;}$('draftQueueSummary').textContent=!state.aiConfigured?'AI belum dikonfigurasi':Object.entries(counts).map(([k,v])=>draftLabels[k]+': '+v).join(' · ');$('draftRun').disabled=$('draftRunAll').disabled=!state.aiConfigured||draftingAll;render();}
 // Manual click-to-chat only. Opening WhatsApp never records consent or delivery.
 function canOpenWa(l){return l?.status==='new'&&!l.blocked_at&&/^628\d{7,12}$/.test(l.phone||'');}
 function waUrl(l,message){return 'https://wa.me/'+l.phone+'?text='+encodeURIComponent(message||'');}
@@ -153,7 +154,7 @@ function render(){
   const eventCell=node('td');eventCell.append(node('span',event.at?(date+' · '+jakartaTime(event.at)):'Tidak tercatat'));eventCell.append(node('small',event.label+(event.channel?' · '+(channelLabels[event.channel]||event.channel):''),'status-note'));
   const ai=node('td');ai.append(node('span',draftLabels[l.draft_state]||'Template','draft-pill '+(l.draft_state||'pending')));
   const actions=node('td',null,'row-actions');const wrap=node('div',null,'action-group');
-  const b=node('button','Detail','detail-button');const attested=canOpenWa(l)&&!l.opt_in_at;b.onclick=()=>open(l,attested);if(attested)b.title='Buka setelah persetujuan WhatsApp benar-benar diterima dan nomor terverifikasi';wrap.append(b);
+  const b=node('button','Detail','detail-button');b.onclick=()=>open(l);wrap.append(b);
   if(canSendDirect(l)){const send=node('button','Kirim','primary');send.onclick=()=>sendDirect(l,l.draft,send,$('notice'));wrap.append(send);}
   else if(canOpenWa(l)){const send=node('a','Buka WA','button subtle');send.href=waUrl(l,l.draft);send.target='_blank';send.rel='noopener noreferrer';send.title='Buka WhatsApp untuk pengiriman manual setelah izin penerima diperiksa';send.onclick=e=>{if(state.hinaConfigured)openWithTakeover(e,l,l.draft,$('notice'));else $('notice').textContent='WhatsApp dibuka. Gateway Hina belum aktif; auto reply belum dinonaktifkan.';};wrap.append(send);}
   if(l.email&&l.status==='new'){const mail=node('a','Buka email','button subtle');mail.href=emailUrl(l);mail.title='Buka aplikasi email dengan draf; tandai manual setelah terkirim';wrap.append(mail);}
@@ -184,13 +185,27 @@ $('hinaMuteForm').onsubmit=async e=>{
 };
 $('reload').onclick=()=>{refresh().catch(e=>$('notice').textContent=e.message);loadFinder();};
 $('draftRun').onclick=async()=>{const b=$('draftRun');b.disabled=true;b.textContent='Memproses...';try{const r=await api('draft-worker',{});await refresh();$('notice').textContent='Draft worker: '+r.state;}catch(e){$('notice').textContent=e.message;}finally{b.disabled=!state.aiConfigured;b.textContent='Proses satu draft';}};
+$('draftRunAll').onclick=async()=>{
+ const auth=token,button=$('draftRunAll');let done=0,errors=0,streak=0,message='';
+ draftingAll=true;button.disabled=$('draftRun').disabled=true;button.textContent='Memproses...';
+ try{
+  while(token===auth){
+   const r=await api('draft-worker',{});
+   if(r.state==='idle')break;
+   if(r.state==='busy'||r.state==='unconfigured'){message='Berhenti: worker '+r.state+'. ';break;}
+   if(r.state==='ready'){done++;streak=0;}else{errors++;streak++;}
+   $('draftQueueSummary').textContent='Draft dibuat: '+done+' · Gagal: '+errors;
+   if(streak>=3){message='Berhenti: 3 kegagalan beruntun. ';break;}
+  }
+ }catch(e){message=e.message+'. ';}
+ draftingAll=false;button.textContent='Generate semua draft';
+ if(token!==auth)return;
+ try{await refresh();}catch{}
+ $('draftQueueSummary').textContent=message+'Draft dibuat: '+done+' · Gagal: '+errors;
+};
 $('pause').onclick=async()=>{if(state.paused&&!confirm('Aktifkan pengiriman pertama otomatis hanya ke kontak dengan opt-in?'))return;try{await api('pause',{paused:!state.paused});await refresh();}catch(e){$('notice').textContent=e.message;}};
 $('import').onclick=async()=>{try{const rows=parseImport($('importData').value);if(!Array.isArray(rows)||!rows.length)throw Error('Data kosong / format tidak valid');const r=await api('import',{leads:rows});$('importResult').textContent='Ditambah '+r.added+' · Duplikat '+r.duplicates+' · Invalid '+r.errors.length;await refresh();}catch(e){$('importResult').textContent=e.message;}};
-function open(l,attested=false){selected=l;$('detailName').textContent=l.name;$('detailInfo').textContent=[l.phone,l.email,label[l.status],l.last_error].filter(Boolean).join(' · ');$('message').value=l.draft;const event=eventFor(l,customerView(l));$('detailMetadata').textContent=[l.created_at?'Masuk '+jakartaDay(l.created_at)+' '+jakartaTime(l.created_at)+' WIB':'',l.campaign_name||l.campaign_id||'Asal campaign tidak tercatat',l.batch_id?'Batch '+l.batch_id:'',l.status!=='new'?(event.at?event.label+' '+jakartaDay(event.at)+' '+jakartaTime(event.at)+' WIB':event.label+' · waktu tidak tercatat'):''].filter(Boolean).join(' · ');$('manualChannel').value='manual';$('manualChannel').disabled=l.status!=='new';const existing=!!l.wa_verified&&!!l.opt_in_at&&!!String(l.opt_in_evidence||'').trim();
- const prefill=attested===true&&canOpenWa(l)&&!l.opt_in_at;
- const date=new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'long',year:'numeric'}).format(new Date());
- $('evidence').value=l.opt_in_evidence||(prefill?date+' (tanggal pencatatan). Operator mengonfirmasi nomor WA telah diverifikasi dan kontak telah memberikan persetujuan menerima penawaran website melalui WhatsApp. Metode/bukti: ':'');
- $('confirmed').checked=existing||prefill;$('detailNotice').textContent=l.draft_engine==='AI'?'Draft AI tersimpan: '+(l.draft_model||''):(draftLabels[l.draft_state]||'Draft awal: template lokal')+(l.draft_error?' · '+l.draft_error:'');$('consent').disabled=l.status!=='new';$('manual').disabled=l.status!=='new';$('generate').textContent='Generate draft';$('generate').disabled=l.status==='blocked';$('copy').disabled=l.status==='blocked';$('sendDirect').hidden=!canSendDirect(l);$('sendDirect').disabled=false;wa();$('details').showModal();$('detailBody').scrollTop=0;showHinaStatus(l,l.status==='new'?'on':'status');}
+function open(l){selected=l;$('detailName').textContent=l.name;$('detailInfo').textContent=[l.phone,l.email,label[l.status],l.last_error].filter(Boolean).join(' · ');$('message').value=l.draft;const event=eventFor(l,customerView(l));$('detailMetadata').textContent=[l.created_at?'Masuk '+jakartaDay(l.created_at)+' '+jakartaTime(l.created_at)+' WIB':'',l.campaign_name||l.campaign_id||'Asal campaign tidak tercatat',l.batch_id?'Batch '+l.batch_id:'',l.status!=='new'?(event.at?event.label+' '+jakartaDay(event.at)+' '+jakartaTime(event.at)+' WIB':event.label+' · waktu tidak tercatat'):''].filter(Boolean).join(' · ');$('manualChannel').value='manual';$('manualChannel').disabled=l.status!=='new';$('consent').setAttribute('aria-pressed',String(!!l.opt_in_at));$('consent').textContent='Sudah setuju: '+(l.opt_in_at?'Ya':'Tidak');$('detailNotice').textContent=l.draft_engine==='AI'?'Draft AI tersimpan: '+(l.draft_model||''):(draftLabels[l.draft_state]||'Draft awal: template lokal')+(l.draft_error?' · '+l.draft_error:'');$('consent').disabled=l.status!=='new';$('manual').disabled=l.status!=='new';$('generate').textContent='Generate draft';$('generate').disabled=l.status==='blocked';$('copy').disabled=l.status==='blocked';$('sendDirect').hidden=!canSendDirect(l);$('sendDirect').disabled=false;wa();$('details').showModal();$('detailBody').scrollTop=0;showHinaStatus(l,l.status==='new'?'on':'status');}
 function wa(){const available=canOpenWa(selected);$('waLink').hidden=!available;if(available){$('waLink').href=waUrl(selected,$('message').value);$('waLink').title='Buka draft di WhatsApp; belum dikirim';}updateEmailLink();}
 function emailUrl(l){return 'mailto:'+encodeURIComponent(l.email)+'?subject='+encodeURIComponent('Penawaran website untuk '+l.name+' — Sangkara Karya')+'&body='+encodeURIComponent($('details').open&&selected?.id===l.id?$('message').value:l.draft||'');}
 function updateEmailLink(){const available=!!selected?.email&&selected.status==='new';$('emailLink').hidden=!available;if(available)$('emailLink').href=emailUrl(selected);}
@@ -213,12 +228,12 @@ $('generate').onclick=async()=>{
 $('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('message').value);$('detailNotice').textContent='Draft disalin. Periksa izin penerima sebelum menghubungi.';}catch{$('detailNotice').textContent='Clipboard tidak tersedia; pilih teks secara manual.';}};
 async function change(action,data){try{await api(action,{id:selected.id,...data});await refresh();$('details').close();}catch(e){$('detailNotice').textContent=e.message;}}
 $('consent').onclick=async()=>{
- const id=selected.id,button=$('consent'),evidence=$('evidence').value.trim();
- if(!evidence||!$('confirmed').checked){$('detailNotice').textContent='Lengkapi bukti persetujuan dan konfirmasi terlebih dahulu.';return;}
- if(evidence.endsWith('Metode/bukti:')){$('detailNotice').textContent='Isi metode atau bukti persetujuan yang benar-benar diterima.';$('evidence').focus();return;}
+ const id=selected.id,button=$('consent'),next=button.getAttribute('aria-pressed')!=='true';
  button.disabled=true;
- try{await api('consent',{id,evidence,confirmed:true});await refresh();if(selected?.id===id&&$('details').open){selected=leads.find(x=>x.id===id)||selected;$('sendDirect').hidden=!canSendDirect(selected);$('detailNotice').textContent='Persetujuan tersimpan. Draft siap ditinjau dan dikirim secara manual.';}}
- catch(e){if(selected?.id===id)$('detailNotice').textContent=e.message;}
+ try{
+  await api('consent',{id,persetujuan_wa:next});await refresh();
+  if(selected?.id===id&&$('details').open){selected=leads.find(x=>x.id===id)||selected;const approved=!!selected.opt_in_at;button.setAttribute('aria-pressed',String(approved));button.textContent='Sudah setuju: '+(approved?'Ya':'Tidak');$('sendDirect').hidden=!canSendDirect(selected);$('detailNotice').textContent=approved?'Persetujuan tersimpan.':'Persetujuan dibatalkan.';}
+ }catch(e){if(selected?.id===id)$('detailNotice').textContent=e.message;}
  finally{if(selected?.id===id)button.disabled=selected.status!=='new';}
 };
 $('manual').onclick=()=>{if(confirm('Tandai sudah dihubungi secara manual?'))change('manual',{channel:$('manualChannel').value});};
