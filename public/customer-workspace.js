@@ -21,11 +21,11 @@ export function historyEvent(l){
  return {at:null,label:l.status==='manual'?'Ditandai dihubungi':'Waktu tidak tercatat',channel:null};
 }
 export function eventFor(l,view){return view==='queue'?{at:l.created_at,label:'Masuk',channel:null}:historyEvent(l);}
-export function selectCustomers(leads,{view='queue',period='all',today=formatDay.format(new Date()),date='',campaign='',channel='',status='',draft='',category='',search='',categoryOf=()=>''}={}){
+export function selectCustomers(leads,{view='queue',period='all',today=formatDay.format(new Date()),date='',campaign='',channel='',contact='',status='',draft='',category='',search='',categoryOf=()=>''}={}){
  return leads.filter(l=>{
   if(customerView(l)!==view)return false;
   const e=eventFor(l,view),day=jakartaDay(e.at);
-  return (!status||status===l.status)&&(!draft||draft===l.draft_state)&&(!category||categoryOf(l)===category)&&(!campaign||(campaign==='unknown'?!l.campaign_id:l.campaign_id===campaign))&&(!channel||(channel==='unknown'?!e.channel:e.channel===channel))&&(!date||day===date)&&(period==='all'||period==='today'&&day===today||period==='older'&&day!==today)&&[l.name,l.phone,l.email,l.category,l.location,l.campaign_name].join(' ').toLowerCase().includes(search.toLowerCase());
+  return (!status||status===l.status)&&(!draft||draft===l.draft_state)&&(!category||categoryOf(l)===category)&&(!campaign||(campaign==='unknown'?!l.campaign_id:l.campaign_id===campaign))&&(!channel||(channel==='unknown'?!e.channel:e.channel===channel))&&(!contact||(contact==='whatsapp'?/^628\d{7,13}$/.test(String(l.phone||'').replace(/\D/g,'')):contact==='email'?/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(l.email||'').trim()):true))&&(!date||day===date)&&(period==='all'||period==='today'&&day===today||period==='older'&&day!==today)&&[l.name,l.phone,l.email,l.category,l.location,l.campaign_name].join(' ').toLowerCase().includes(search.toLowerCase());
  }).sort((a,b)=>{
   const ea=eventFor(a,view),eb=eventFor(b,view);
   return (+parseUtc(eb.at)||0)-(+parseUtc(ea.at)||0)||Number(b.id)-Number(a.id);

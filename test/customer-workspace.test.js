@@ -15,6 +15,10 @@ test('queue, history and review are mutually exclusive; Jakarta date and orderin
  assert.equal(customerView({...leads[0],status:'new',blocked_at:'2026-11-19'}),'history');
  assert.equal(selectCustomers(leads,{view:'queue',campaign:'a'}).length,1);
  assert.equal(selectCustomers(leads,{view:'history',channel:'whatsapp'}).length,1);
+ const contacts=[{id:11,status:'new',phone:'6281234567890'},{id:12,status:'new',email:'a@b.co'},{id:13,status:'new',phone:'6281234567891',email:'c@d.co'},{id:14,status:'new'}];
+ assert.deepEqual(selectCustomers(contacts,{view:'queue',contact:'whatsapp'}).map(l=>l.id),[13,11]);
+ assert.deepEqual(selectCustomers(contacts,{view:'queue',contact:'email'}).map(l=>l.id),[13,12]);
+ assert.equal(selectCustomers(contacts,{view:'queue'}).length,4);
 });
 test('metadata migration is additive, repeatable, and does not invent legacy timestamps',async()=>{
  const db=new DatabaseSync(':memory:');db.exec("CREATE TABLE leads(id INTEGER PRIMARY KEY,status TEXT,created_at TEXT); INSERT INTO leads VALUES(1,'manual','2026-11-18 04:00:00')");
