@@ -185,24 +185,25 @@ $('hinaMuteForm').onsubmit=async e=>{
  finally{button.disabled=false;}
 };
 $('reload').onclick=()=>{refresh().catch(e=>$('notice').textContent=e.message);loadFinder();};
-$('draftRun').onclick=async()=>{const b=$('draftRun');b.disabled=true;b.textContent='Memproses...';try{const r=await api('draft-worker',{});await refresh();$('notice').textContent='Draft worker: '+r.state;}catch(e){$('notice').textContent=e.message;}finally{b.disabled=!state.aiConfigured;b.textContent='Proses satu draft';}};
+$('draftRun').onclick=async()=>{const b=$('draftRun');b.disabled=true;b.textContent='Memeriksa...';try{await refresh();$('notice').textContent='Worker Hina memproses antrean draft otomatis.';}catch(e){$('notice').textContent=e.message;}finally{b.disabled=!state.aiConfigured;b.textContent='Proses satu draft';}};
 $('draftRunAll').onclick=async()=>{
- const auth=token,button=$('draftRunAll');let done=0,errors=0,streak=0,message='';
+ const auth=token,button=$('draftRunAll');
  draftingAll=true;button.disabled=$('draftRun').disabled=true;button.textContent='Memproses...';
  try{
-  while(token===auth){
-   const r=await api('draft-worker',{});
-   if(r.state==='idle')break;
-   if(r.state==='busy'||r.state==='unconfigured'){message='Berhenti: worker '+r.state+'. ';break;}
-   if(r.state==='ready'){done++;streak=0;}else{errors++;streak++;}
-   $('draftQueueSummary').textContent='Draft dibuat: '+done+' · Gagal: '+errors;
-   if(streak>=3){message='Berhenti: 3 kegagalan beruntun. ';break;}
+  const deadline=Date.now()+10*60*1000;
+  while(token===auth&&Date.now()<deadline){
+   await refresh();
+   const pending=leads.filter(l=>l.draft_state==='pending').length;
+   const generating=leads.filter(l=>l.draft_state==='generating').length;
+   const ready=leads.filter(l=>l.draft_state==='ready').length;
+   const failed=leads.filter(l=>l.draft_state==='failed').length;
+   $('draftQueueSummary').textContent='AI siap: '+ready+' · Dalam antrean: '+pending+' · Memproses: '+generating+' · AI gagal: '+failed;
+   if(!pending&&!generating)break;
+   await new Promise(r=>setTimeout(r,5000));
   }
- }catch(e){message=e.message+'. ';}
+ }catch(e){$('draftQueueSummary').textContent=e.message;}
  draftingAll=false;button.textContent='Generate semua draft';
- if(token!==auth)return;
- try{await refresh();}catch{}
- $('draftQueueSummary').textContent=message+'Draft dibuat: '+done+' · Gagal: '+errors;
+ if(token===auth){try{await refresh();}catch{}}
 };
 $('pause').onclick=async()=>{if(state.paused&&!confirm('Aktifkan pengiriman pertama otomatis hanya ke kontak dengan opt-in?'))return;try{await api('pause',{paused:!state.paused});await refresh();}catch(e){$('notice').textContent=e.message;}};
 $('import').onclick=async()=>{try{const rows=parseImport($('importData').value);if(!Array.isArray(rows)||!rows.length)throw Error('Data kosong / format tidak valid');const r=await api('import',{leads:rows});$('importResult').textContent='Ditambah '+r.added+' · Duplikat '+r.duplicates+' · Invalid '+r.errors.length;await refresh();}catch(e){$('importResult').textContent=e.message;}};
@@ -216,13 +217,22 @@ $('waLink').onclick=e=>{if(state.hinaConfigured){openWithTakeover(e,selected,$('
 $('takeoverOn').onclick=()=>showHinaStatus(selected,'on');
 $('takeoverOff').onclick=()=>{if(confirm('Aktifkan kembali balasan otomatis Hina untuk kontak ini?'))showHinaStatus(selected,'off');};
 $('generate').onclick=async()=>{
- const id=selected.id, previous=$('message').value;
- $('generate').disabled=true;$('generate').textContent='Generating...';$('detailNotice').textContent='Menghubungi 9Router...';
+ const id=selected.id;
+ $('generate').disabled=true;$('generate').textContent='Generating...';$('detailNotice').textContent='Draft masuk antrean worker Hina...';
  try{
-  const r=await api('draft',{id,previous});
-  const l=leads.find(x=>x.id===id);
-  if(l)Object.assign(l,{draft:r.draft,draft_engine:r.engine,draft_model:r.model,draft_state:'ready',draft_error:null});
-  if(selected?.id===id&&$('details').open){$('message').value=r.draft;wa();$('detailNotice').textContent='Draft AI tersimpan: '+r.model;}
+  await api('draft',{id});
+  const deadline=Date.now()+120000;
+  while(Date.now()<deadline){
+   await new Promise(r=>setTimeout(r,3000));
+   await refresh();
+   const l=leads.find(x=>x.id===id);
+   if(l?.draft_state==='ready'){
+    if(selected?.id===id&&$('details').open){selected=l;$('message').value=l.draft;wa();$('detailNotice').textContent='Draft AI tersimpan: '+(l.draft_model||'');}
+    return;
+   }
+   if(l?.draft_state==='failed')throw Error(l.draft_error||'AI gagal. Draft lama dipertahankan.');
+  }
+  throw Error('Worker Hina belum selesai. Draft akan muncul setelah antrean selesai.');
  }catch(e){if(selected?.id===id&&$('details').open)$('detailNotice').textContent=e.message;}
  finally{if(selected?.id===id){$('generate').disabled=selected.status==='blocked';$('generate').textContent='Generate draft';}}
 };
