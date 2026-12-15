@@ -32,3 +32,8 @@ Finder Studio offers 5 or 10 candidates per batch, default 10. Backend enforces 
 
 ## Customer workspace
 Customer queue, history and delivery review are separate hash-routed pages. Queue groups by Jakarta intake date and recorded batch; defaults to today, with older/all tabs. History includes submitted (not delivery confirmed), manually contacted, and blocked records; pending/unknown dispatch is isolated for review. Additive metadata migration leaves old unknown timestamps and attribution null; legacy WhatsApp attempts are shown as attempt times. New Finder imports record campaign/batch on actual insertion only. Admin list pagination supports all rows via cursor; UI auto-refreshes while visible and logged in. Opening history details only reads Hina status. No change to consent or outbound sending rules.
+
+
+## Finder collector via Muse (no email relay)
+
+The Hina gateway token authorizes `finder-config` (GET) and `finder-import` (POST) in addition to the draft worker actions, so a scheduled Muse collector can read campaign config, research public sources, and import V3 batches directly. This replaces the ChatGPT schedule -> Apps Script -> self-email -> Apps Script relay; the Apps Script sync and its trigger can be disabled once the collector is verified. Import rules are unchanged: no consent is inferred and no outreach is sent automatically.

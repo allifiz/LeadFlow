@@ -182,7 +182,10 @@ export default {
    try{return json(await runCron(await ready()));}catch(e){console.error('cron',e?.name);return json({error:'Cron gagal; cek konfigurasi dan log'},500);}
   }
   const muteFeed=action==='hina-mutes-feed'&&request.method==='GET'&&valid(auth,env.HINA_GATEWAY_TOKEN);
-  const hinaWorker=['hina-draft-claim','hina-draft-complete'].includes(action)&&request.method==='POST'&&valid(auth,env.HINA_GATEWAY_TOKEN);
+  // The Hina/Muse worker token also authorizes the Finder collector:
+// reading campaign config and importing researched batches directly,
+// replacing the ChatGPT schedule -> Apps Script -> email relay.
+  const hinaWorker=(['hina-draft-claim','hina-draft-complete','finder-import'].includes(action)&&request.method==='POST'||action==='finder-config'&&request.method==='GET')&&valid(auth,env.HINA_GATEWAY_TOKEN);
   if(!admin&&!muteFeed&&!hinaWorker&&!(proposalBridgeActions.includes(action)&&proposalBridge)&&!(['import','draft-worker','finder-config','finder-import'].includes(action)&&importer)) return json({error:'Unauthorized atau ADMIN_TOKEN belum diatur (minimal 24 karakter)'},401);
   try{
    if(action==='finder-regions'&&request.method==='GET')return finderRegions(url);
